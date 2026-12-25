@@ -170,6 +170,49 @@ namespace Vostok.Commons.Collections
         }
 
         /// <summary>
+        /// Sets a value for a mutable builder, preserving snapshots published from it.
+        /// </summary>
+        /// <param name="shared">Must be set to true whenever this dictionary is exposed to a reader.
+        /// False means the caller exclusively owns both this instance and its storage.
+        /// The method may return the same mutated instance, or a new version, and updates this flag accordingly.</param>
+        /// <remarks>Not thread safe. Unlike the three-argument SetUnsafe, equal values are left unchanged.</remarks>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public ImmutableArrayDictionary<TKey, TValue> SetUnsafe(TKey key, TValue value, bool overwrite, ref bool shared)
+        {
+            if (shared)
+            {
+                var updated = Set(key, value, overwrite);
+                shared = ReferenceEquals(pairs, updated.pairs);
+                return updated;
+            }
+
+            var hash = ComputeHash(key);
+            var newPair = new Pair(key, value, hash);
+            var exists = Find(key, hash, out var oldValue, out var oldIndex);
+            if (exists && (!overwrite || Equals(value, oldValue)))
+                return this;
+
+            var target = this;
+            // User-implemented Hash/equality callbacks can access to this object and publish a snapshot while preparing the update.
+            // Recheck the flag before writing, without invoking those callbacks again.
+            if (shared)
+            {
+                var capacity = !exists && Count == pairs.Length
+                    ? Math.Max(DefaultCapacity, pairs.Length * 2)
+                    : pairs.Length;
+                target = new ImmutableArrayDictionary<TKey, TValue>(ReallocateArray(capacity), Count, keyComparer);
+                shared = false;
+            }
+
+            if (exists)
+                target.pairs[oldIndex] = newPair;
+            else
+                target.AppendUnsafeInternal(newPair);
+
+            return target;
+        }
+
+        /// <summary>
         /// Returns a new <see cref="ImmutableArrayDictionary{TKey,TValue}"/> with the same data except the value by <paramref name="key"/>. If there is no such key, the original dictionary is returned.
         /// </summary>
         public ImmutableArrayDictionary<TKey, TValue> Remove(TKey key)

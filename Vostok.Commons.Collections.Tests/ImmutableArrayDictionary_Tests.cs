@@ -392,5 +392,180 @@ namespace Vostok.Commons.Collections.Tests
 
             copy.Should().Equal(source);
         }
+
+        [TestCase(0)]
+        [TestCase(1)]
+        [TestCase(16)]
+        public void SetUnsafe_owned_storage_should_reuse_instance_across_growth_and_overwrites(int capacity)
+        {
+            var dictionary = new Dict(capacity, StringComparer.OrdinalIgnoreCase);
+            var shared = false;
+            for (var i = 0; i < 40; i++)
+                dictionary.SetUnsafe("key" + i, "value" + i, true, ref shared).Should().BeSameAs(dictionary);
+
+            dictionary.SetUnsafe("KEY0", "updated", true, ref shared).Should().BeSameAs(dictionary);
+
+            shared.Should().BeFalse();
+            dictionary.Count.Should().Be(40);
+            dictionary["key0"].Should().Be("updated");
+            for (var i = 1; i < 40; i++)
+                dictionary["key" + i].Should().Be("value" + i);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void SetUnsafe_no_op_should_preserve_instance_value_reference_and_sharing(bool shared)
+        {
+            var initiallyShared = shared;
+            var original = new string('x', 3);
+            var dictionary = new ImmutableArrayDictionary<string, object>(4, StringComparer.OrdinalIgnoreCase);
+            dictionary.AppendUnsafe("key", original);
+
+            dictionary.SetUnsafe("KEY", new string('x', 3), true, ref shared).Should().BeSameAs(dictionary);
+            dictionary.SetUnsafe("KEY", new CallbackValue(() => throw new InvalidOperationException(), false), false, ref shared)
+                .Should().BeSameAs(dictionary);
+
+            dictionary.Count.Should().Be(1);
+            dictionary["key"].Should().BeSameAs(original);
+            shared.Should().Be(initiallyShared);
+        }
+
+        [TestCase(4, false, true)]
+        [TestCase(1, false, false)]
+        [TestCase(4, true, false)]
+        public void SetUnsafe_shared_storage_should_preserve_forks_and_recover_ownership(int capacity, bool occupiedTail, bool remainsShared)
+        {
+            var snapshot = new Dict(capacity).Set("key", "old");
+            var fork = occupiedTail ? snapshot.Set("added", "fork") : null;
+            var shared = true;
+
+            var updated = snapshot.SetUnsafe("added", "new", true, ref shared);
+
+            updated.Should().NotBeSameAs(snapshot);
+            updated.Count.Should().Be(2);
+            updated["added"].Should().Be("new");
+            shared.Should().Be(remainsShared);
+            snapshot.Count.Should().Be(1);
+            snapshot.ContainsKey("added").Should().BeFalse();
+
+            var beforeOverwrite = updated;
+            updated = updated.SetUnsafe("key", "changed", true, ref shared);
+            if (remainsShared)
+            {
+                updated.Should().NotBeSameAs(beforeOverwrite);
+                beforeOverwrite["key"].Should().Be("old");
+            }
+            else
+                updated.Should().BeSameAs(beforeOverwrite);
+
+            shared.Should().BeFalse();
+            updated.SetUnsafe("key", "changed again", true, ref shared).Should().BeSameAs(updated);
+            updated["key"].Should().Be("changed again");
+            snapshot["key"].Should().Be("old");
+            if (fork != null)
+            {
+                fork["key"].Should().Be("old");
+                fork["added"].Should().Be("fork");
+            }
+        }
+
+        [TestCase(12)]
+        [TestCase(24)]
+        [TestCase(36)]
+        public void SetUnsafe_should_preserve_published_versions_across_growth_and_overwrites(int count)
+        {
+            var initial = new Dict(16);
+            var dictionary = initial;
+            var shared = true;
+            for (var i = 0; i < count; i++)
+                dictionary = dictionary.SetUnsafe("key" + i, "value", true, ref shared);
+            var populated = dictionary;
+            shared = true;
+
+            dictionary = dictionary.SetUnsafe("key0", "updated", true, ref shared);
+            dictionary = dictionary.SetUnsafe("key1", "also updated", true, ref shared);
+            dictionary = dictionary.SetUnsafe("later", "added", true, ref shared);
+
+            initial.Should().BeEmpty();
+            populated.Count.Should().Be(count);
+            populated["key0"].Should().Be("value");
+            populated["key1"].Should().Be("value");
+            populated.ContainsKey("later").Should().BeFalse();
+            dictionary.Count.Should().Be(count + 1);
+            dictionary["key0"].Should().Be("updated");
+            dictionary["key1"].Should().Be("also updated");
+            dictionary["later"].Should().Be("added");
+        }
+
+        [TestCase("hash", false)]
+        [TestCase("hash", true)]
+        [TestCase("key", false)]
+        [TestCase("key", true)]
+        [TestCase("value", false)]
+        public void SetUnsafe_should_copy_storage_published_by_a_comparison_callback(string hook, bool append)
+        {
+            var comparer = new CallbackComparer();
+            var dictionary = new ImmutableArrayDictionary<string, object>(1, comparer);
+            dictionary.AppendUnsafe("key", "old");
+            var original = dictionary;
+            ImmutableArrayDictionary<string, object> snapshot = null;
+            var shared = false;
+            var calls = 0;
+            Action publish = () => { calls++; snapshot = dictionary; shared = true; };
+            if (hook == "hash") comparer.OnHash = publish;
+            if (hook == "key") comparer.OnEquals = publish;
+            object value = hook == "value" ? (object)new CallbackValue(publish, false) : "updated";
+
+            dictionary = dictionary.SetUnsafe(append ? "added" : "KEY", value, true, ref shared);
+
+            // Lookups also invoke the comparer. Check the update's callback count first,
+            // then disable callbacks so assertions do not publish additional versions.
+            calls.Should().Be(1);
+            comparer.OnHash = comparer.OnEquals = null;
+            snapshot.Should().BeSameAs(original);
+            snapshot.Count.Should().Be(1);
+            snapshot["key"].Should().Be("old");
+            snapshot.ContainsKey("added").Should().BeFalse();
+            dictionary.Should().NotBeSameAs(snapshot);
+            dictionary.Count.Should().Be(append ? 2 : 1);
+            dictionary[append ? "added" : "key"].Should().BeSameAs(value);
+            shared.Should().BeFalse();
+        }
+
+        [Test]
+        public void SetUnsafe_no_op_should_keep_storage_shared_if_equals_published_a_snapshot()
+        {
+            var dictionary = new ImmutableArrayDictionary<string, object>(4);
+            dictionary.AppendUnsafe("key", "old");
+            var snapshot = dictionary;
+            var shared = false;
+            var equalValue = new CallbackValue(() => shared = true, true);
+
+            dictionary.SetUnsafe("key", equalValue, true, ref shared).Should().BeSameAs(snapshot);
+
+            shared.Should().BeTrue();
+            dictionary["key"].Should().Be("old");
+            dictionary = dictionary.SetUnsafe("key", "new", true, ref shared);
+            snapshot["key"].Should().Be("old");
+            dictionary["key"].Should().Be("new");
+            shared.Should().BeFalse();
+        }
+
+        private sealed class CallbackComparer : IEqualityComparer<string>
+        {
+            public Action OnHash;
+            public Action OnEquals;
+            public int GetHashCode(string value) { OnHash?.Invoke(); return 0; }
+            public bool Equals(string x, string y) { OnEquals?.Invoke(); return StringComparer.OrdinalIgnoreCase.Equals(x, y); }
+        }
+
+        private sealed class CallbackValue
+        {
+            private readonly Action callback;
+            private readonly bool equal;
+            public CallbackValue(Action callback, bool equal) { this.callback = callback; this.equal = equal; }
+            public override bool Equals(object obj) { callback(); return equal; }
+            public override int GetHashCode() => 0;
+        }
     }
 }

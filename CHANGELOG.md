@@ -1,3 +1,7 @@
+## 0.1.9 (28-12-2026):
+
+Add new SetUnsafe method with "shared" flag to safe on copyes if owner fully control ownership.
+
 ## 0.1.8 (09-12-2024): 
 
 Bump NuGet deps versions

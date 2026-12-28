@@ -1,4 +1,4 @@
-## 0.1.9 (28-12-2026):
+## 0.1.10 (28-12-2026):
 
 Add new SetUnsafe method with "shared" flag to safe on copyes if owner fully control ownership.
 

@@ -201,7 +201,6 @@ namespace Vostok.Commons.Collections
                     ? Math.Max(DefaultCapacity, pairs.Length * 2)
                     : pairs.Length;
                 target = new ImmutableArrayDictionary<TKey, TValue>(ReallocateArray(capacity), Count, keyComparer);
-                shared = false;
             }
 
             if (exists)
@@ -209,6 +208,7 @@ namespace Vostok.Commons.Collections
             else
                 target.AppendUnsafeInternal(newPair);
 
+            shared = false;
             return target;
         }
 
